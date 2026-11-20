@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.vercel/
+.claude/
+.env
+.env.*
+!.env.example
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
