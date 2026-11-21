@@ -372,3 +372,59 @@ router.patch("/api/profile", verifyToken, async (request, response) => {
   response.json({ message: "Profile updated." });
 });
 
+router.get("/api/admin/users", verifyToken, verifyAdmin, async (_request, response) => {
+  const documents = await getDatabase().collection("users")
+    .find({}, { projection: { name: 1, email: 1, role: 1, plan: 1, createdAt: 1, image: 1 } })
+    .sort({ createdAt: -1 })
+    .limit(200)
+    .toArray();
+  response.json({ items: documents.map((document) => serialized(document as typeof documents[number] & { _id: ObjectId })) });
+});
+
+router.patch("/api/admin/users/:email", verifyToken, verifyAdmin, async (request, response) => {
+  const role = z.enum(["student", "tutor", "admin"]).safeParse(request.body.role);
+  if (!role.success) {
+    badRequest(response, "Choose a valid user role.");
+    return;
+  }
+  const email = pathParam(request.params.email).toLowerCase();
+  const result = await getDatabase().collection("users").updateOne({ email }, { $set: { role: role.data } });
+  if (!result.matchedCount) {
+    response.status(404).json({ message: "User not found." });
+    return;
+  }
+  response.json({ message: "User role updated. Their next API request will use the new role." });
+});
+
+router.get("/api/admin/tuitions", verifyToken, verifyAdmin, async (_request, response) => {
+  const documents = await getDatabase().collection("tuitions").find({}).sort({ createdAt: -1 }).limit(300).toArray();
+  response.json({ items: documents.map((document) => serialized(document as typeof documents[number] & { _id: ObjectId })) });
+});
+
+router.patch("/api/admin/tuitions/:id", verifyToken, verifyAdmin, async (request, response) => {
+  const id = pathParam(request.params.id);
+  if (!ObjectId.isValid(id)) {
+    response.status(404).json({ message: "Tuition not found." });
+    return;
+  }
+  const status = z.enum(["approved", "rejected"]).safeParse(request.body.approvalStatus);
+  if (!status.success) {
+    badRequest(response, "Choose approved or rejected.");
+    return;
+  }
+  const result = await getDatabase().collection("tuitions").updateOne(
+    { _id: new ObjectId(id) },
+    { $set: { approvalStatus: status.data } },
+  );
+  if (!result.matchedCount) {
+    response.status(404).json({ message: "Tuition not found." });
+    return;
+  }
+  response.json({ message: `Tuition ${status.data}.` });
+});
+
+router.get("/api/admin/payments", verifyToken, verifyAdmin, async (_request, response) => {
+  const documents = await getDatabase().collection("payments").find({}).sort({ paidAt: -1 }).limit(300).toArray();
+  response.json({ items: documents.map((document) => serialized(document as typeof documents[number] & { _id: ObjectId })) });
+});
+
