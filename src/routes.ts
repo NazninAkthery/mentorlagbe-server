@@ -204,3 +204,98 @@ router.delete("/api/tuitions/:id", verifyToken, verifyTutor, async (request, res
   response.json({ message: "Tuition and its applications were removed." });
 });
 
+router.post("/api/applications", verifyToken, verifyStudent, async (request, response) => {
+  const parsed = applicationSchema.safeParse(request.body);
+  if (!parsed.success) {
+    badRequest(response, "Check the application details and try again.", parsed.error.flatten());
+    return;
+  }
+  const database = getDatabase();
+  const tuition = await database.collection("tuitions").findOne({
+    _id: new ObjectId(parsed.data.tuitionId),
+    approvalStatus: "approved",
+    isActive: true,
+  });
+  if (!tuition) {
+    response.status(404).json({ message: "This tuition is no longer available." });
+    return;
+  }
+  const student = await database.collection("users").findOne({ email: request.authUser!.email });
+  try {
+    const document = {
+      tuitionId: tuition._id.toString(),
+      tuitionTitle: tuition.title,
+      subject: tuition.subject,
+      monthlyFee: tuition.monthlyFee,
+      tutorEmail: tuition.tutorEmail,
+      tutorName: tuition.tutorName,
+      studentName: String(student?.name ?? ""),
+      studentEmail: request.authUser!.email,
+      studentPhone: parsed.data.studentPhone,
+      preferredSchedule: parsed.data.preferredSchedule,
+      studentNote: parsed.data.studentNote,
+      status: "pending",
+      appliedAt: new Date(),
+    };
+    const result = await database.collection("applications").insertOne(document);
+    response.status(201).json({ item: { ...document, _id: result.insertedId.toString() } });
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === 11000) {
+      response.status(409).json({ message: "You’ve already applied for this tuition." });
+      return;
+    }
+    throw error;
+  }
+});
+
+router.get("/api/applications/mine", verifyToken, verifyStudent, async (request, response) => {
+  const documents = await getDatabase().collection("applications")
+    .find({ studentEmail: request.authUser!.email })
+    .sort({ appliedAt: -1 })
+    .toArray();
+  response.json({ items: documents.map((document) => serialized(document as typeof documents[number] & { _id: ObjectId })) });
+});
+
+router.get("/api/applications/received", verifyToken, verifyTutor, async (request, response) => {
+  const documents = await getDatabase().collection("applications")
+    .find({ tutorEmail: request.authUser!.email })
+    .sort({ appliedAt: -1 })
+    .toArray();
+  response.json({ items: documents.map((document) => serialized(document as typeof documents[number] & { _id: ObjectId })) });
+});
+
+router.patch("/api/applications/:id", verifyToken, verifyTutor, async (request, response) => {
+  const id = pathParam(request.params.id);
+  if (!ObjectId.isValid(id) || !["accepted", "rejected"].includes(request.body.status)) {
+    badRequest(response, "Choose an accepted or rejected status.");
+    return;
+  }
+  const result = await getDatabase().collection("applications").updateOne(
+    { _id: new ObjectId(id), tutorEmail: request.authUser!.email },
+    { $set: { status: request.body.status } },
+  );
+  if (!result.matchedCount) {
+    response.status(404).json({ message: "Application not found." });
+    return;
+  }
+  response.json({ message: "Application status updated." });
+});
+
+router.delete("/api/applications/:id", verifyToken, verifyStudent, async (request, response) => {
+  const id = pathParam(request.params.id);
+  if (!ObjectId.isValid(id)) {
+    response.status(404).json({ message: "Application not found." });
+    return;
+  }
+  const result = await getDatabase().collection("applications").deleteOne({
+    _id: new ObjectId(id),
+    studentEmail: request.authUser!.email,
+    status: "pending",
+  });
+  if (!result.deletedCount) {
+    response.status(404).json({ message: "Only your pending applications can be cancelled." });
+    return;
+  }
+  response.json({ message: "Application cancelled." });
+});
+
