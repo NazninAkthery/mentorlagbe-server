@@ -108,3 +108,99 @@ router.get("/api/tuitions/mine", verifyToken, verifyTutor, async (request, respo
   response.json({ items: documents.map((document) => serialized(document as typeof documents[number] & { _id: ObjectId })) });
 });
 
+router.get("/api/tuitions/:id", async (request, response) => {
+  const id = pathParam(request.params.id);
+  if (!ObjectId.isValid(id)) {
+    response.status(404).json({ message: "Tuition not found." });
+    return;
+  }
+  const document = await getDatabase().collection("tuitions").findOne({
+    _id: new ObjectId(id),
+    approvalStatus: "approved",
+    isActive: true,
+  });
+  if (!document) {
+    response.status(404).json({ message: "Tuition not found." });
+    return;
+  }
+  response.json({ item: serialized(document as typeof document & { _id: ObjectId }) });
+});
+
+router.post("/api/tuitions", verifyToken, verifyTutor, async (request, response) => {
+  const parsed = tuitionSchema.safeParse(request.body);
+  if (!parsed.success) {
+    badRequest(response, "Check the tuition details and try again.", parsed.error.flatten());
+    return;
+  }
+  const database = getDatabase();
+  const tutor = await database.collection("users").findOne({ email: request.authUser!.email });
+  if (!tutor) {
+    response.status(401).json({ message: "Tutor account not found." });
+    return;
+  }
+  if (tutor.plan !== "pro") {
+    const postCount = await database.collection("tuitions").countDocuments({ tutorEmail: request.authUser!.email });
+    if (postCount >= 2) {
+      response.status(403).json({ message: "Free tutors can post up to two tuitions. Upgrade to Pro to post more." });
+      return;
+    }
+  }
+  const document = {
+    ...parsed.data,
+    tutorName: String(tutor.name),
+    tutorEmail: request.authUser!.email,
+    approvalStatus: "pending",
+    isActive: true,
+    createdAt: new Date(),
+  };
+  const result = await database.collection("tuitions").insertOne(document);
+  response.status(201).json({ item: { ...document, _id: result.insertedId.toString() } });
+});
+
+router.patch("/api/tuitions/:id", verifyToken, verifyTutor, async (request, response) => {
+  const id = pathParam(request.params.id);
+  if (!ObjectId.isValid(id)) {
+    response.status(404).json({ message: "Tuition not found." });
+    return;
+  }
+  const collection = getDatabase().collection("tuitions");
+  const listing = await collection.findOne({ _id: new ObjectId(id), tutorEmail: request.authUser!.email });
+  if (!listing) {
+    response.status(404).json({ message: "Tuition not found." });
+    return;
+  }
+  const updates: Record<string, unknown> = {};
+  if (typeof request.body.isActive === "boolean") updates.isActive = request.body.isActive;
+  const editable = tuitionSchema.partial().safeParse(request.body);
+  if (!editable.success) {
+    badRequest(response, "Check the tuition details and try again.", editable.error.flatten());
+    return;
+  }
+  Object.assign(updates, editable.data);
+  if (Object.keys(editable.data).length > 0) updates.approvalStatus = "pending";
+  if (!Object.keys(updates).length) {
+    badRequest(response, "Provide valid tuition details to update.");
+    return;
+  }
+  await collection.updateOne({ _id: listing._id }, { $set: updates });
+  response.json({ message: "Tuition updated. Edited listings need admin approval again." });
+});
+
+router.delete("/api/tuitions/:id", verifyToken, verifyTutor, async (request, response) => {
+  const id = pathParam(request.params.id);
+  if (!ObjectId.isValid(id)) {
+    response.status(404).json({ message: "Tuition not found." });
+    return;
+  }
+  const result = await getDatabase().collection("tuitions").deleteOne({
+    _id: new ObjectId(id),
+    tutorEmail: request.authUser!.email,
+  });
+  if (!result.deletedCount) {
+    response.status(404).json({ message: "Tuition not found." });
+    return;
+  }
+  await getDatabase().collection("applications").deleteMany({ tuitionId: id });
+  response.json({ message: "Tuition and its applications were removed." });
+});
+
