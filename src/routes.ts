@@ -299,3 +299,76 @@ router.delete("/api/applications/:id", verifyToken, verifyStudent, async (reques
   response.json({ message: "Application cancelled." });
 });
 
+router.get("/api/dashboard", verifyToken, async (request, response) => {
+  const database = getDatabase();
+  const email = request.authUser!.email;
+  if (request.authUser!.role === "student") {
+    const [total, pending, accepted, user] = await Promise.all([
+      database.collection("applications").countDocuments({ studentEmail: email }),
+      database.collection("applications").countDocuments({ studentEmail: email, status: "pending" }),
+      database.collection("applications").countDocuments({ studentEmail: email, status: "accepted" }),
+      database.collection("users").findOne({ email }, { projection: { plan: 1 } }),
+    ]);
+    response.json({ stats: [
+      { label: "Applied tuitions", value: total },
+      { label: "Accepted", value: accepted },
+      { label: "Waiting to hear", value: pending },
+      { label: "Current plan", value: user?.plan === "pro" ? "Pro" : "Free" },
+    ] });
+    return;
+  }
+  if (request.authUser!.role === "tutor") {
+    const [total, approved, applicants, user] = await Promise.all([
+      database.collection("tuitions").countDocuments({ tutorEmail: email }),
+      database.collection("tuitions").countDocuments({ tutorEmail: email, approvalStatus: "approved", isActive: true }),
+      database.collection("applications").countDocuments({ tutorEmail: email }),
+      database.collection("users").findOne({ email }, { projection: { plan: 1 } }),
+    ]);
+    response.json({ stats: [
+      { label: "Tuitions posted", value: total },
+      { label: "Active & approved", value: approved },
+      { label: "Applicants", value: applicants },
+      { label: "Current plan", value: user?.plan === "pro" ? "Pro" : "Free" },
+    ] });
+    return;
+  }
+  const [users, tutors, pending, approved, revenue] = await Promise.all([
+    database.collection("users").countDocuments({}),
+    database.collection("users").countDocuments({ role: "tutor" }),
+    database.collection("tuitions").countDocuments({ approvalStatus: "pending" }),
+    database.collection("tuitions").countDocuments({ approvalStatus: "approved" }),
+    database.collection("payments").aggregate([{ $group: { _id: null, total: { $sum: "$amount" } } }]).toArray(),
+  ]);
+  response.json({ stats: [
+    { label: "Total users", value: users },
+    { label: "Tutors", value: tutors },
+    { label: "Pending / approved", value: `${pending} / ${approved}` },
+    { label: "Stripe revenue", value: `$${Number(revenue[0]?.total ?? 0).toFixed(2)}` },
+  ] });
+});
+
+router.get("/api/profile", verifyToken, async (request, response) => {
+  const profile = await getDatabase().collection("users").findOne(
+    { email: request.authUser!.email },
+    { projection: { name: 1, phone: 1, bio: 1, image: 1, role: 1, plan: 1 } },
+  );
+  if (!profile) {
+    response.status(404).json({ message: "Profile not found." });
+    return;
+  }
+  response.json({ profile });
+});
+
+router.patch("/api/profile", verifyToken, async (request, response) => {
+  const parsed = profileSchema.safeParse(request.body);
+  if (!parsed.success) {
+    badRequest(response, "Check your profile details and try again.", parsed.error.flatten());
+    return;
+  }
+  await getDatabase().collection("users").updateOne(
+    { email: request.authUser!.email },
+    { $set: { ...parsed.data, updatedAt: new Date() } },
+  );
+  response.json({ message: "Profile updated." });
+});
+
