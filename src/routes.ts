@@ -428,3 +428,78 @@ router.get("/api/admin/payments", verifyToken, verifyAdmin, async (_request, res
   response.json({ items: documents.map((document) => serialized(document as typeof documents[number] & { _id: ObjectId })) });
 });
 
+router.post("/api/payments/checkout", verifyToken, async (request, response) => {
+  if (!stripe) {
+    response.status(503).json({ message: "Stripe is not configured. Add server credentials to enable checkout." });
+    return;
+  }
+  const role = z.enum(["student", "tutor"]).safeParse(request.body.role);
+  if (!role.success || role.data !== request.authUser!.role) {
+    response.status(403).json({ message: "This plan does not match your account role." });
+    return;
+  }
+  const user = await getDatabase().collection("users").findOne({ email: request.authUser!.email });
+  if (!user) {
+    response.status(404).json({ message: "Account not found." });
+    return;
+  }
+  if (user.plan === "pro") {
+    response.status(409).json({ message: "Your account already has the Pro plan." });
+    return;
+  }
+  const amount = role.data === "tutor" ? 15 : 10;
+  const session = await stripe.checkout.sessions.create({
+    mode: "subscription",
+    customer_email: request.authUser!.email,
+    line_items: [{
+      quantity: 1,
+      price_data: {
+        currency: "usd",
+        unit_amount: amount * 100,
+        recurring: { interval: "month" },
+        product_data: { name: `MentorLagbe Pro for ${role.data}s` },
+      },
+    }],
+    success_url: `${config.CLIENT_ORIGIN}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${config.CLIENT_ORIGIN}/payment/cancel`,
+    metadata: {
+      userEmail: request.authUser!.email,
+      userName: String(user.name ?? ""),
+      userRole: role.data,
+      planName: "Pro",
+      amount: String(amount),
+      currency: "usd",
+    },
+  });
+  if (!session.url) {
+    response.status(502).json({ message: "Stripe did not return a checkout link." });
+    return;
+  }
+  response.json({ url: session.url });
+});
+
+router.post("/api/images", verifyToken, upload.single("image"), async (request, response) => {
+  if (!config.IMGBB_API_KEY) {
+    response.status(503).json({ message: "ImgBB is not configured. Add the API key to the server environment." });
+    return;
+  }
+  if (!request.file) {
+    response.status(400).json({ message: "Choose an image to upload." });
+    return;
+  }
+  const form = new FormData();
+  form.append("image", new Blob([new Uint8Array(request.file.buffer)], { type: request.file.mimetype }), request.file.originalname);
+  const uploadResponse = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(config.IMGBB_API_KEY)}`, {
+    method: "POST",
+    body: form,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const result = await uploadResponse.json() as { success?: boolean; data?: { url?: string }; error?: { message?: string } };
+  if (!uploadResponse.ok || !result.success || !result.data?.url) {
+    response.status(502).json({ message: result.error?.message ?? "The image provider could not store this file." });
+    return;
+  }
+  response.status(201).json({ url: result.data.url });
+});
+
+export { stripe };
